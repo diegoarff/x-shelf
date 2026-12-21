@@ -1,12 +1,16 @@
 import { Database } from "bun:sqlite";
+import { ShelfError } from "./errors.ts";
+import { configurePragmas, runMigrations } from "./migrations.ts";
 import { getDbPath } from "./paths.ts";
 import type {
+  CompactTweetRecord,
   ListTweetsFilter,
   ShelfStats,
   Topic,
   TweetMediaItem,
   TweetRecord,
   TweetSource,
+  TweetTopicRef,
   UpsertTweetInput,
 } from "./types.ts";
 
@@ -19,7 +23,7 @@ const DEFAULT_COLORS = [
   "#059669",
   "#EA580C",
   "#4F46E5",
-];
+] as const;
 
 export function slugify(input: string): string {
   const slug = input
@@ -30,7 +34,7 @@ export function slugify(input: string): string {
   return slug || "topic";
 }
 
-function normalizeHandle(handle: string): string {
+export function normalizeHandle(handle: string): string {
   const cleaned = handle.trim().replace(/^@+/, "");
   return cleaned ? `@${cleaned}` : "@unknown";
 }
@@ -50,126 +54,59 @@ function sanitizeFtsQuery(raw: string): string {
   return tokens.map((t) => `"${t}"*`).join(" AND ");
 }
 
+export function toCompactTweet(t: TweetRecord): CompactTweetRecord {
+  return {
+    id: t.id,
+    author: t.authorHandle,
+    date: t.displayDate || t.createdAt.slice(0, 10),
+    source: t.source,
+    pinned: t.pinned,
+    topics: t.topics.map((x) => x.slug),
+    text: t.text.length > 220 ? `${t.text.slice(0, 217)}...` : t.text,
+    ...(t.note ? { note: t.note } : {}),
+    mediaCount: t.media.length,
+  };
+}
+
 export class ShelfDB {
   readonly db: Database;
+  readonly dbPath: string;
+  readonly schemaVersion: number;
 
   constructor(dbPath: string = getDbPath()) {
+    this.dbPath = dbPath;
     this.db = new Database(dbPath, { create: true });
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA foreign_keys = ON;");
-    this.initSchema();
+    configurePragmas(this.db);
+    const mig = runMigrations(this.db);
+    this.schemaVersion = mig.to;
   }
 
   close(): void {
     this.db.close();
   }
 
-  private initSchema(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS tweets (
-        id TEXT PRIMARY KEY,
-        url TEXT NOT NULL,
-        author_handle TEXT NOT NULL,
-        author_name TEXT NOT NULL DEFAULT '',
-        author_avatar TEXT NOT NULL DEFAULT '',
-        text TEXT NOT NULL DEFAULT '',
-        quoted_text TEXT NOT NULL DEFAULT '',
-        source TEXT NOT NULL DEFAULT 'like' CHECK(source IN ('like', 'bookmark', 'both')),
-        created_at TEXT NOT NULL DEFAULT '',
-        display_date TEXT NOT NULL DEFAULT '',
-        synced_at TEXT NOT NULL,
-        media_json TEXT NOT NULL DEFAULT '[]',
-        raw_json TEXT NOT NULL DEFAULT '',
-        note TEXT NOT NULL DEFAULT '',
-        pinned INTEGER NOT NULL DEFAULT 0,
-        archived INTEGER NOT NULL DEFAULT 0
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_tweets_created_at ON tweets(created_at DESC, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_tweets_source ON tweets(source);
-      CREATE INDEX IF NOT EXISTS idx_tweets_archived ON tweets(archived);
-
-      CREATE TABLE IF NOT EXISTS topics (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        slug TEXT NOT NULL UNIQUE,
-        name TEXT NOT NULL,
-        color TEXT NOT NULL DEFAULT '#2563EB',
-        description TEXT NOT NULL DEFAULT '',
-        parent_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
-        position INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS tweet_topics (
-        tweet_id TEXT NOT NULL REFERENCES tweets(id) ON DELETE CASCADE,
-        topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
-        assigned_at TEXT NOT NULL,
-        assigned_by TEXT NOT NULL DEFAULT 'user',
-        PRIMARY KEY (tweet_id, topic_id)
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_tweet_topics_topic ON tweet_topics(topic_id);
-
-      CREATE TABLE IF NOT EXISTS sync_runs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        source TEXT NOT NULL,
-        status TEXT NOT NULL,
-        fetched_count INTEGER NOT NULL DEFAULT 0,
-        added_count INTEGER NOT NULL DEFAULT 0,
-        message TEXT NOT NULL DEFAULT '',
-        started_at TEXT NOT NULL,
-        finished_at TEXT NOT NULL
-      );
-
-      CREATE VIRTUAL TABLE IF NOT EXISTS tweets_fts USING fts5(
-        tweet_id UNINDEXED,
-        author_handle,
-        author_name,
-        text,
-        quoted_text,
-        note
-      );
-    `);
-
-    // Migrate existing topics table to add parent_id if absent
-    const cols = this.db.query(`PRAGMA table_info(topics)`).all() as Array<{ name: string }>;
-    if (!cols.some((c) => c.name === "parent_id")) {
-      this.db.exec(`ALTER TABLE topics ADD COLUMN parent_id INTEGER REFERENCES topics(id) ON DELETE SET NULL;`);
-    }
-    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_topics_parent ON topics(parent_id);`);
+  /** Monotonic integer that increments whenever another connection commits a write. */
+  getDataVersion(): number {
+    const row = this.db.query(`PRAGMA data_version`).get() as { data_version: number } | null;
+    return row?.data_version ?? 0;
   }
 
-  private syncFtsRow(tweetId: string): void {
-    const row = this.db
-      .query(
-        `SELECT id, author_handle, author_name, text, quoted_text, note FROM tweets WHERE id = ?`
-      )
-      .get(tweetId) as
-      | {
-          id: string;
-          author_handle: string;
-          author_name: string;
-          text: string;
-          quoted_text: string;
-          note: string;
-        }
-      | null;
+  quickCheck(): string {
+    const row = this.db.query(`PRAGMA quick_check`).get() as { quick_check: string } | null;
+    return row?.quick_check ?? "unknown";
+  }
 
-    this.db.query(`DELETE FROM tweets_fts WHERE tweet_id = ?`).run(tweetId);
-    if (row) {
-      this.db
-        .query(
-          `INSERT INTO tweets_fts (tweet_id, author_handle, author_name, text, quoted_text, note)
-           VALUES (?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          row.id,
-          row.author_handle,
-          row.author_name,
-          row.text,
-          row.quoted_text,
-          row.note
-        );
+  /**
+   * Executes a synchronous or asynchronous callback inside a SQLite SAVEPOINT
+   * and unconditionally rolls it back, enabling true zero-side-effect dry runs.
+   */
+  async runInDryRunSavepoint<T>(fn: () => Promise<T> | T): Promise<T> {
+    const sp = `xshelf_dryrun_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    this.db.exec(`SAVEPOINT ${sp}`);
+    try {
+      return await fn();
+    } finally {
+      this.db.exec(`ROLLBACK TO ${sp}; RELEASE ${sp};`);
     }
   }
 
@@ -230,11 +167,10 @@ export class ShelfDB {
             JSON.stringify(item.media ?? []),
             item.rawJson ?? ""
           );
-          this.syncFtsRow(item.id);
           added++;
         } else {
           const mergedSource = mergeSources(existing.source, item.source);
-          const prevMedia = JSON.parse(existing.media_json || "[]") as TweetMediaItem[];
+          const prevMedia = safeParseMedia(existing.media_json);
           const mergedMedia = mergeMediaLists(prevMedia, item.media ?? []);
           const nextText = item.text.length >= existing.text.length ? item.text : existing.text;
           const nextName = item.authorName || existing.author_name;
@@ -259,13 +195,12 @@ export class ShelfDB {
             item.rawJson ?? "",
             item.id
           );
-          this.syncFtsRow(item.id);
           updated++;
         }
       }
     });
 
-    tx(inputs);
+    tx.immediate(inputs);
     this.backfillAvatarsByHandle();
     return { added, updated };
   }
@@ -305,6 +240,12 @@ export class ShelfDB {
     return row?.author_avatar ?? null;
   }
 
+  updateTweetMedia(tweetId: string, media: TweetMediaItem[]): void {
+    this.db
+      .query(`UPDATE tweets SET media_json = ? WHERE id = ?`)
+      .run(JSON.stringify(media), tweetId);
+  }
+
   removeTweetSource(
     tweetId: string,
     kind: "like" | "bookmark"
@@ -314,25 +255,16 @@ export class ShelfDB {
 
     if (existing.source === "both") {
       const nextSource: TweetSource = kind === "like" ? "bookmark" : "like";
-      this.db
-        .query(`UPDATE tweets SET source = ? WHERE id = ?`)
-        .run(nextSource, tweetId);
+      this.db.query(`UPDATE tweets SET source = ? WHERE id = ?`).run(nextSource, tweetId);
       return { removed: false, tweet: this.getTweet(tweetId) };
     }
 
     if (existing.source === kind) {
-      this.db.query(`DELETE FROM tweets_fts WHERE tweet_id = ?`).run(tweetId);
       this.db.query(`DELETE FROM tweets WHERE id = ?`).run(tweetId);
       return { removed: true, tweet: null };
     }
 
     return { removed: false, tweet: existing };
-  }
-
-  updateTweetMedia(tweetId: string, media: TweetMediaItem[]): void {
-    this.db
-      .query(`UPDATE tweets SET media_json = ? WHERE id = ?`)
-      .run(JSON.stringify(media), tweetId);
   }
 
   recordSyncRun(params: {
@@ -523,14 +455,23 @@ export class ShelfDB {
     parent?: string | number | null;
   }): Topic {
     const name = params.name.trim();
-    if (!name) throw new Error("Topic name is required");
+    if (!name) throw new ShelfError("VALIDATION_ERROR", "Topic name is required");
     const baseSlug = slugify(params.slug || name);
     const existing = this.getTopicBySlugOrId(baseSlug);
 
     let parentTopic: Topic | null = null;
-    if (params.parent !== undefined && params.parent !== null && String(params.parent).trim() !== "" && String(params.parent).trim().toLowerCase() !== "none") {
+    if (
+      params.parent !== undefined &&
+      params.parent !== null &&
+      String(params.parent).trim() !== "" &&
+      String(params.parent).trim().toLowerCase() !== "none"
+    ) {
       parentTopic = this.getTopicBySlugOrId(params.parent);
-      if (!parentTopic) throw new Error(`Parent topic not found: ${params.parent}`);
+      if (!parentTopic) {
+        throw new ShelfError("NOT_FOUND", `Parent topic not found: ${params.parent}`, {
+          hint: "Run `xshelf topics list` to see available parent topic slugs.",
+        });
+      }
     }
 
     if (existing) {
@@ -576,10 +517,12 @@ export class ShelfDB {
     }
   ): Topic {
     const topic = this.getTopicBySlugOrId(slugOrId);
-    if (!topic) throw new Error(`Topic not found: ${slugOrId}`);
+    if (!topic) {
+      throw new ShelfError("NOT_FOUND", `Topic not found: ${slugOrId}`);
+    }
 
     const nextName = patch.name !== undefined ? patch.name.trim() : topic.name;
-    if (!nextName) throw new Error("Topic name cannot be empty");
+    if (!nextName) throw new ShelfError("VALIDATION_ERROR", "Topic name cannot be empty");
     const nextColor = patch.color !== undefined ? patch.color.trim() : topic.color;
     const nextDesc = patch.description !== undefined ? patch.description.trim() : topic.description;
     const nextPos = patch.position !== undefined ? patch.position : topic.position;
@@ -594,13 +537,15 @@ export class ShelfDB {
         nextParentId = null;
       } else {
         const parentTopic = this.getTopicBySlugOrId(patch.parent);
-        if (!parentTopic) throw new Error(`Parent topic not found: ${patch.parent}`);
+        if (!parentTopic) {
+          throw new ShelfError("NOT_FOUND", `Parent topic not found: ${patch.parent}`);
+        }
         if (parentTopic.id === topic.id) {
-          throw new Error("A topic cannot be its own parent");
+          throw new ShelfError("CONFLICT", "A topic cannot be its own parent");
         }
         const descendants = this.getDescendantTopicIds(topic.id);
         if (descendants.includes(parentTopic.id)) {
-          throw new Error("Cannot move a topic under one of its own subtopics");
+          throw new ShelfError("CONFLICT", "Cannot move a topic under one of its own subtopics");
         }
         nextParentId = parentTopic.id;
       }
@@ -622,15 +567,17 @@ export class ShelfDB {
     return true;
   }
 
-  mergeTopics(fromSlugOrId: string | number, intoSlugOrId: string | number): {
-    moved: number;
-    target: Topic;
-  } {
+  mergeTopics(
+    fromSlugOrId: string | number,
+    intoSlugOrId: string | number
+  ): { moved: number; target: Topic } {
     const from = this.getTopicBySlugOrId(fromSlugOrId);
     const into = this.getTopicBySlugOrId(intoSlugOrId);
-    if (!from) throw new Error(`Source topic not found: ${fromSlugOrId}`);
-    if (!into) throw new Error(`Target topic not found: ${intoSlugOrId}`);
-    if (from.id === into.id) throw new Error("Cannot merge a topic into itself");
+    if (!from) throw new ShelfError("NOT_FOUND", `Source topic not found: ${fromSlugOrId}`);
+    if (!into) throw new ShelfError("NOT_FOUND", `Target topic not found: ${intoSlugOrId}`);
+    if (from.id === into.id) {
+      throw new ShelfError("CONFLICT", "Cannot merge a topic into itself");
+    }
 
     let moved = 0;
     const tx = this.db.transaction(() => {
@@ -651,7 +598,7 @@ export class ShelfDB {
         .run(into.id, from.id, into.id);
       this.db.query(`DELETE FROM topics WHERE id = ?`).run(from.id);
     });
-    tx();
+    tx.immediate();
     return { moved, target: this.getTopicBySlugOrId(into.id)! };
   }
 
@@ -663,7 +610,11 @@ export class ShelfDB {
     const now = new Date().toISOString();
     const resolvedTopics = topicSlugsOrIds.map((t) => {
       const found = this.getTopicBySlugOrId(t);
-      if (!found) throw new Error(`Topic not found: ${t}`);
+      if (!found) {
+        throw new ShelfError("NOT_FOUND", `Topic not found: ${t}`, {
+          hint: "Create the topic first or use `assignBatch` to auto-create missing topics.",
+        });
+      }
       return found;
     });
 
@@ -683,7 +634,7 @@ export class ShelfDB {
         }
       }
     });
-    tx();
+    tx.immediate();
     return { linked };
   }
 
@@ -701,7 +652,7 @@ export class ShelfDB {
         }
       }
     });
-    tx();
+    tx.immediate();
     return { removed };
   }
 
@@ -719,14 +670,21 @@ export class ShelfDB {
     let processed = 0;
     const now = new Date().toISOString();
 
+    const existsTweet = this.db.query(`SELECT 1 FROM tweets WHERE id = ?`);
+    const delLinks = this.db.query(`DELETE FROM tweet_topics WHERE tweet_id = ?`);
+    const insLink = this.db.query(
+      `INSERT OR IGNORE INTO tweet_topics (tweet_id, topic_id, assigned_at, assigned_by)
+       VALUES (?, ?, ?, ?)`
+    );
+    const updNote = this.db.query(`UPDATE tweets SET note = ? WHERE id = ?`);
+
     const tx = this.db.transaction(() => {
       for (const item of assignments) {
-        const exists = this.db.query(`SELECT 1 FROM tweets WHERE id = ?`).get(item.tweetId);
-        if (!exists) continue;
+        if (!existsTweet.get(item.tweetId)) continue;
         processed++;
 
         if (item.replace) {
-          this.db.query(`DELETE FROM tweet_topics WHERE tweet_id = ?`).run(item.tweetId);
+          delLinks.run(item.tweetId);
         }
 
         for (const topicName of item.topics) {
@@ -737,22 +695,16 @@ export class ShelfDB {
             topic = this.createTopic({ name: clean });
             topicsCreated++;
           }
-          const res = this.db
-            .query(
-              `INSERT OR IGNORE INTO tweet_topics (tweet_id, topic_id, assigned_at, assigned_by)
-               VALUES (?, ?, ?, ?)`
-            )
-            .run(item.tweetId, topic.id, now, assignedBy);
+          const res = insLink.run(item.tweetId, topic.id, now, assignedBy);
           if (res.changes > 0) linksAdded++;
         }
 
         if (item.note !== undefined) {
-          this.db.query(`UPDATE tweets SET note = ? WHERE id = ?`).run(item.note, item.tweetId);
-          this.syncFtsRow(item.tweetId);
+          updNote.run(item.note, item.tweetId);
         }
       }
     });
-    tx();
+    tx.immediate();
     return { processed, topicsCreated, linksAdded };
   }
 
@@ -772,9 +724,6 @@ export class ShelfDB {
       .query(`UPDATE tweets SET note = ?, pinned = ?, archived = ? WHERE id = ?`)
       .run(note, pinned, archived, tweetId);
 
-    if (patch.note !== undefined) {
-      this.syncFtsRow(tweetId);
-    }
     return this.getTweet(tweetId);
   }
 
@@ -790,11 +739,7 @@ export class ShelfDB {
     const params: Array<string | number> = [];
 
     const view = filter.view ?? "all";
-    if (view === "archived") {
-      conditions.push(`t.archived = 1`);
-    } else {
-      conditions.push(`t.archived = 0`);
-    }
+    conditions.push(view === "archived" ? `t.archived = 1` : `t.archived = 0`);
 
     if (view === "likes") {
       conditions.push(`t.source IN ('like', 'both')`);
@@ -808,9 +753,7 @@ export class ShelfDB {
 
     if (filter.topic) {
       const topic = this.getTopicBySlugOrId(filter.topic);
-      if (!topic) {
-        return { tweets: [], total: 0 };
-      }
+      if (!topic) return { tweets: [], total: 0 };
       const topicIds = filter.directOnly ? [topic.id] : this.getDescendantTopicIds(topic.id);
       const placeholders = topicIds.map(() => "?").join(",");
       conditions.push(
@@ -823,7 +766,7 @@ export class ShelfDB {
       const fts = sanitizeFtsQuery(filter.q);
       if (fts) {
         conditions.push(
-          `(t.id IN (SELECT tweet_id FROM tweets_fts WHERE tweets_fts MATCH ?) OR LOWER(t.author_handle) LIKE ?)`
+          `(t.rowid IN (SELECT rowid FROM tweets_fts WHERE tweets_fts MATCH ?) OR LOWER(t.author_handle) LIKE ?)`
         );
         params.push(fts, `%${filter.q.trim().toLowerCase()}%`);
       }
@@ -856,30 +799,8 @@ export class ShelfDB {
     return { tweets, total: totalRow.c };
   }
 
-  private fetchTopicsForTweets(
-    tweetIds: string[]
-  ): Map<
-    string,
-    Array<{
-      id: number;
-      slug: string;
-      name: string;
-      color: string;
-      parentId: number | null;
-      parentSlug: string | null;
-    }>
-  > {
-    const map = new Map<
-      string,
-      Array<{
-        id: number;
-        slug: string;
-        name: string;
-        color: string;
-        parentId: number | null;
-        parentSlug: string | null;
-      }>
-    >();
+  private fetchTopicsForTweets(tweetIds: string[]): Map<string, TweetTopicRef[]> {
+    const map = new Map<string, TweetTopicRef[]>();
     if (tweetIds.length === 0) return map;
 
     const placeholders = tweetIds.map(() => "?").join(",");
@@ -936,23 +857,16 @@ interface RawTweetRow {
   archived: number;
 }
 
-function hydrateTweetRow(
-  row: RawTweetRow,
-  topics: Array<{
-    id: number;
-    slug: string;
-    name: string;
-    color: string;
-    parentId: number | null;
-    parentSlug: string | null;
-  }>
-): TweetRecord {
-  let media: TweetMediaItem[] = [];
+function safeParseMedia(raw: string): TweetMediaItem[] {
   try {
-    media = JSON.parse(row.media_json || "[]") as TweetMediaItem[];
+    const parsed = JSON.parse(raw || "[]");
+    return Array.isArray(parsed) ? (parsed as TweetMediaItem[]) : [];
   } catch {
-    media = [];
+    return [];
   }
+}
+
+function hydrateTweetRow(row: RawTweetRow, topics: TweetTopicRef[]): TweetRecord {
   return {
     id: row.id,
     url: row.url,
@@ -965,7 +879,7 @@ function hydrateTweetRow(
     createdAt: row.created_at,
     displayDate: row.display_date,
     syncedAt: row.synced_at,
-    media,
+    media: safeParseMedia(row.media_json),
     note: row.note,
     pinned: Boolean(row.pinned),
     archived: Boolean(row.archived),
@@ -978,20 +892,13 @@ function mergeMediaLists(
   incoming: TweetMediaItem[]
 ): TweetMediaItem[] {
   const byUrl = new Map<string, TweetMediaItem>();
-  for (const m of existing) {
-    byUrl.set(m.url, { ...m });
-  }
+  for (const m of existing) byUrl.set(m.url, { ...m });
   for (const m of incoming) {
     const prev = byUrl.get(m.url);
-    if (prev) {
-      byUrl.set(m.url, {
-        ...prev,
-        ...m,
-        localFile: prev.localFile || m.localFile,
-      });
-    } else {
-      byUrl.set(m.url, { ...m });
-    }
+    byUrl.set(
+      m.url,
+      prev ? { ...prev, ...m, localFile: prev.localFile || m.localFile } : { ...m }
+    );
   }
   return Array.from(byUrl.values());
 }

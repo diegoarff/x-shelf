@@ -14,6 +14,15 @@ export default defineConfig({
   build: {
     outDir: resolve(__dirname, "dist"),
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ["react", "react-dom", "react-dom/client", "react/jsx-runtime"],
+          "base-ui": ["@base-ui/react"],
+          icons: ["lucide-react"],
+        },
+      },
+    },
   },
   server: {
     port: 5179,

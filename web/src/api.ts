@@ -1,34 +1,27 @@
-import type { ShelfConfig, ShelfStats, Topic, TweetRecord } from "../../src/types.ts";
+import type {
+  ShelfConfig,
+  ShelfStats,
+  Topic,
+  TweetRecord,
+  TwitterCliStatus,
+  SyncResult,
+} from "../../src/core/types.ts";
 
 export interface SyncStatusResponse {
-  twitterCli: {
-    installed: boolean;
-    authenticated: boolean;
-    screenName: string | null;
-    hasEnvCredentials: boolean;
-    detail: string;
-  };
+  twitterCli: TwitterCliStatus;
   config: ShelfConfig;
 }
 
-export interface SyncRunResponse {
-  ok: boolean;
-  source: string;
-  fetched: number;
-  added: number;
-  updated: number;
-  cachedMedia: number;
-  error?: string;
-  authHint?: string;
-}
+export type SyncRunResponse = SyncResult;
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
   const res = await fetch(url, {
     ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
+    headers,
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
@@ -69,8 +62,8 @@ export const api = {
     if (params.directOnly) qs.set("direct", "true");
     if (params.q) qs.set("q", params.q);
     if (params.sort) qs.set("sort", params.sort);
-    if (params.limit) qs.set("limit", String(params.limit));
-    if (params.offset) qs.set("offset", String(params.offset));
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined && params.offset > 0) qs.set("offset", String(params.offset));
     return req<{ tweets: TweetRecord[]; total: number }>(`/api/tweets?${qs.toString()}`);
   },
   updateTweet: (

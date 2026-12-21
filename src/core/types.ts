@@ -1,4 +1,6 @@
 export type TweetSource = "like" | "bookmark" | "both";
+export type TweetView = "all" | "untagged" | "likes" | "bookmarks" | "pinned" | "archived";
+export type TweetSort = "newest" | "oldest" | "author" | "untagged_first";
 
 export interface TweetMediaItem {
   type: "photo" | "video" | "animated_gif";
@@ -8,6 +10,16 @@ export interface TweetMediaItem {
   altText?: string;
   width?: number;
   height?: number;
+  absolutePath?: string;
+}
+
+export interface TweetTopicRef {
+  id: number;
+  slug: string;
+  name: string;
+  color: string;
+  parentId: number | null;
+  parentSlug: string | null;
 }
 
 export interface Topic {
@@ -40,14 +52,19 @@ export interface TweetRecord {
   note: string;
   pinned: boolean;
   archived: boolean;
-  topics: Array<{
-    id: number;
-    slug: string;
-    name: string;
-    color: string;
-    parentId: number | null;
-    parentSlug: string | null;
-  }>;
+  topics: TweetTopicRef[];
+}
+
+export interface CompactTweetRecord {
+  id: string;
+  author: string;
+  date: string;
+  source: TweetSource;
+  pinned: boolean;
+  topics: string[];
+  text: string;
+  note?: string;
+  mediaCount: number;
 }
 
 export interface ShelfStats {
@@ -78,15 +95,41 @@ export interface UpsertTweetInput {
 }
 
 export interface ListTweetsFilter {
-  view?: "all" | "untagged" | "likes" | "bookmarks" | "pinned" | "archived";
+  view?: TweetView;
   topic?: string;
   directOnly?: boolean;
   q?: string;
-  sort?: "newest" | "oldest" | "author" | "untagged_first";
+  sort?: TweetSort;
   limit?: number;
   offset?: number;
 }
 
 export interface ShelfConfig {
   screenName: string;
+}
+
+export interface TwitterCliStatus {
+  installed: boolean;
+  authenticated: boolean;
+  screenName: string | null;
+  hasEnvCredentials: boolean;
+  detail: string;
+}
+
+export interface SyncResult {
+  ok: boolean;
+  source: string;
+  fetched: number;
+  added: number;
+  updated: number;
+  cachedMedia: number;
+  error?: string;
+  authHint?: string;
+}
+
+export interface ShelfChangeEvent {
+  type: "changed";
+  reason: string;
+  version: number;
+  at: string;
 }

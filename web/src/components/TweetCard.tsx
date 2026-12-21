@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from "react";
+import { memo, useState, type DragEvent } from "react";
 import {
   Bookmark,
   Check,
@@ -10,7 +10,7 @@ import {
   Plus,
   StickyNote,
 } from "lucide-react";
-import type { Topic, TweetRecord } from "../../../src/types.ts";
+import type { Topic, TweetRecord } from "../../../src/core/types.ts";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,8 +25,8 @@ interface TweetCardProps {
   selected: boolean;
   bulkMode: boolean;
   checked: boolean;
-  onSelect: () => void;
-  onToggleChecked: () => void;
+  onSelect: (tweetId: string) => void;
+  onToggleChecked: (tweetId: string) => void;
   onToggleTopic: (tweetId: string, topicSlug: string, hasTopic: boolean) => Promise<void>;
   onUnlike: (tweetId: string) => Promise<void>;
   onUnbookmark: (tweetId: string) => Promise<void>;
@@ -37,7 +37,7 @@ function getInitial(name: string, handle: string): string {
   return (raw[0] || "X").toUpperCase();
 }
 
-export function TweetCard({
+export const TweetCard = memo(function TweetCard({
   tweet,
   topics,
   layout,
@@ -52,6 +52,7 @@ export function TweetCard({
 }: TweetCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState<"unlike" | "unbookmark" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<"unlike" | "unbookmark" | null>(null);
@@ -64,6 +65,28 @@ export function TweetCard({
 
   const isLiked = tweet.source === "like" || tweet.source === "both";
   const isBookmarked = tweet.source === "bookmark" || tweet.source === "both";
+
+  const firstMedia = tweet.media[0];
+  const mediaSrc = firstMedia
+    ? firstMedia.localFile
+      ? `/api/media/${encodeURIComponent(firstMedia.localFile)}`
+      : firstMedia.url
+    : null;
+  const isVideoMedia = Boolean(
+    firstMedia &&
+      (firstMedia.type === "video" ||
+        firstMedia.type === "animated_gif" ||
+        firstMedia.url.includes("video_thumb"))
+  );
+  const mediaBadgeLabel = firstMedia?.type === "animated_gif" ? "GIF" : "Video";
+
+  const assignedSlugs = new Set(tweet.topics.map((t) => t.slug));
+  const sourceLabel =
+    tweet.source === "both"
+      ? "Liked & Bookmarked"
+      : tweet.source === "bookmark"
+        ? "Bookmarked"
+        : "Liked";
 
   async function runRemoveAction(kind: "unlike" | "unbookmark") {
     setActionBusy(kind);
@@ -79,29 +102,6 @@ export function TweetCard({
     }
   }
 
-  const firstMedia = tweet.media[0];
-  const mediaSrc = firstMedia
-    ? firstMedia.localFile
-      ? `/api/media/${encodeURIComponent(firstMedia.localFile)}`
-      : firstMedia.url
-    : null;
-  const isVideoMedia = Boolean(
-    firstMedia &&
-      (firstMedia.type === "video" ||
-        firstMedia.type === "animated_gif" ||
-        firstMedia.url.includes("video_thumb")),
-  );
-  const mediaBadgeLabel = firstMedia?.type === "animated_gif" ? "GIF" : "Video";
-
-  const assignedSlugs = new Set(tweet.topics.map((t) => t.slug));
-
-  const sourceLabel =
-    tweet.source === "both"
-      ? "Liked & Bookmarked"
-      : tweet.source === "bookmark"
-        ? "Bookmarked"
-        : "Liked";
-
   function handleDragStart(e: DragEvent) {
     e.dataTransfer.setData("text/x-xshelf-tweet", tweet.id);
     e.dataTransfer.effectAllowed = "copy";
@@ -110,21 +110,16 @@ export function TweetCard({
   return (
     <CardFrame
       render={<article draggable onDragStart={handleDragStart} />}
-      className={cn(
-        "group transition-colors",
-        selected && "border-ring ring-2 ring-ring/20",
-      )}
+      className={cn("group transition-colors", selected && "border-ring ring-2 ring-ring/20")}
     >
-      {/* Main elevated tweet surface */}
       <Card className={cn("justify-between", layout === "list" ? "p-3.5" : "p-4")}>
         <div>
-          {/* Author header */}
           <div className="flex items-start justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2.5">
               {bulkMode ? (
                 <Checkbox
                   checked={checked}
-                  onCheckedChange={onToggleChecked}
+                  onCheckedChange={() => onToggleChecked(tweet.id)}
                   aria-label={`Select post by ${tweet.authorHandle}`}
                 />
               ) : avatarSrc ? (
@@ -132,6 +127,7 @@ export function TweetCard({
                   src={avatarSrc}
                   alt=""
                   loading="lazy"
+                  decoding="async"
                   onError={() => setAvatarFailed(true)}
                   className="size-8 shrink-0 rounded-full border border-border bg-muted/60 object-cover"
                 />
@@ -145,7 +141,7 @@ export function TweetCard({
               )}
 
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate text-[13px] font-medium text-foreground">
                     {tweet.authorName || tweet.authorHandle}
                   </span>
@@ -194,38 +190,40 @@ export function TweetCard({
                   >
                     <Heart className="size-4 sm:size-3.5" />
                   </PopoverTrigger>
-                  <PopoverPopup
-                    align="end"
-                    sideOffset={6}
-                    className="w-60 [&_[data-slot=popover-viewport]]:p-3"
-                  >
-                    <div className="space-y-2.5">
-                      <div>
-                        <p className="text-xs font-semibold text-foreground">Unlike on X?</p>
-                        <p className="mt-0.5 text-[11.5px] leading-snug text-muted-foreground">
-                          {tweet.source === "both"
-                            ? "Removes this like on X. It will stay in Bookmarks."
-                            : "Removes this like on X and removes it from your shelf."}
-                        </p>
+                  {confirmAction === "unlike" && (
+                    <PopoverPopup
+                      align="end"
+                      sideOffset={6}
+                      className="w-60 [&_[data-slot=popover-viewport]]:p-3"
+                    >
+                      <div className="space-y-2.5">
+                        <div>
+                          <p className="text-xs font-semibold text-foreground">Unlike on X?</p>
+                          <p className="mt-0.5 text-[11.5px] leading-snug text-muted-foreground">
+                            {tweet.source === "both"
+                              ? "Removes this like on X. It will stay in Bookmarks."
+                              : "Removes this like on X and removes it from your shelf."}
+                          </p>
+                        </div>
+                        {actionError && (
+                          <p className="text-[11px] text-destructive-foreground">{actionError}</p>
+                        )}
+                        <div className="flex items-center justify-end gap-1.5">
+                          <PopoverClose render={<Button size="xs" variant="outline" />}>
+                            Cancel
+                          </PopoverClose>
+                          <Button
+                            size="xs"
+                            variant="destructive"
+                            loading={actionBusy === "unlike"}
+                            onClick={() => runRemoveAction("unlike")}
+                          >
+                            Unlike
+                          </Button>
+                        </div>
                       </div>
-                      {actionError && (
-                        <p className="text-[11px] text-destructive-foreground">{actionError}</p>
-                      )}
-                      <div className="flex items-center justify-end gap-1.5">
-                        <PopoverClose render={<Button size="xs" variant="outline" />}>
-                          Cancel
-                        </PopoverClose>
-                        <Button
-                          size="xs"
-                          variant="destructive"
-                          loading={actionBusy === "unlike"}
-                          onClick={() => runRemoveAction("unlike")}
-                        >
-                          Unlike
-                        </Button>
-                      </div>
-                    </div>
-                  </PopoverPopup>
+                    </PopoverPopup>
+                  )}
                 </Popover>
               )}
 
@@ -250,38 +248,40 @@ export function TweetCard({
                   >
                     <Bookmark className="size-4 sm:size-3.5" />
                   </PopoverTrigger>
-                  <PopoverPopup
-                    align="end"
-                    sideOffset={6}
-                    className="w-60 [&_[data-slot=popover-viewport]]:p-3"
-                  >
-                    <div className="space-y-2.5">
-                      <div>
-                        <p className="text-xs font-semibold text-foreground">Unbookmark on X?</p>
-                        <p className="mt-0.5 text-[11.5px] leading-snug text-muted-foreground">
-                          {tweet.source === "both"
-                            ? "Removes from X Bookmarks. It will stay in Likes."
-                            : "Removes from X Bookmarks and removes it from your shelf."}
-                        </p>
+                  {confirmAction === "unbookmark" && (
+                    <PopoverPopup
+                      align="end"
+                      sideOffset={6}
+                      className="w-60 [&_[data-slot=popover-viewport]]:p-3"
+                    >
+                      <div className="space-y-2.5">
+                        <div>
+                          <p className="text-xs font-semibold text-foreground">Unbookmark on X?</p>
+                          <p className="mt-0.5 text-[11.5px] leading-snug text-muted-foreground">
+                            {tweet.source === "both"
+                              ? "Removes from X Bookmarks. It will stay in Likes."
+                              : "Removes from X Bookmarks and removes it from your shelf."}
+                          </p>
+                        </div>
+                        {actionError && (
+                          <p className="text-[11px] text-destructive-foreground">{actionError}</p>
+                        )}
+                        <div className="flex items-center justify-end gap-1.5">
+                          <PopoverClose render={<Button size="xs" variant="outline" />}>
+                            Cancel
+                          </PopoverClose>
+                          <Button
+                            size="xs"
+                            variant="destructive"
+                            loading={actionBusy === "unbookmark"}
+                            onClick={() => runRemoveAction("unbookmark")}
+                          >
+                            Unbookmark
+                          </Button>
+                        </div>
                       </div>
-                      {actionError && (
-                        <p className="text-[11px] text-destructive-foreground">{actionError}</p>
-                      )}
-                      <div className="flex items-center justify-end gap-1.5">
-                        <PopoverClose render={<Button size="xs" variant="outline" />}>
-                          Cancel
-                        </PopoverClose>
-                        <Button
-                          size="xs"
-                          variant="destructive"
-                          loading={actionBusy === "unbookmark"}
-                          onClick={() => runRemoveAction("unbookmark")}
-                        >
-                          Unbookmark
-                        </Button>
-                      </div>
-                    </div>
-                  </PopoverPopup>
+                    </PopoverPopup>
+                  )}
                 </Popover>
               )}
 
@@ -297,16 +297,15 @@ export function TweetCard({
             </div>
           </div>
 
-          {/* Clickable post content */}
           <button
             type="button"
-            onClick={bulkMode ? onToggleChecked : onSelect}
+            onClick={() => (bulkMode ? onToggleChecked(tweet.id) : onSelect(tweet.id))}
             className="mt-3 block w-full cursor-pointer text-left focus-visible:outline-none"
           >
             <p
               className={cn(
                 "break-words text-[13.5px] leading-[1.55] text-foreground/95",
-                layout === "grid" ? "line-clamp-5" : "line-clamp-3",
+                layout === "grid" ? "line-clamp-5" : "line-clamp-3"
               )}
             >
               {tweet.text || "(Media post)"}
@@ -328,10 +327,11 @@ export function TweetCard({
                       src={mediaSrc}
                       alt=""
                       loading="lazy"
+                      decoding="async"
                       onError={() => setImgFailed(true)}
                       className={cn(
                         "w-full object-cover",
-                        layout === "grid" ? "h-40" : "h-32 max-w-sm",
+                        layout === "grid" ? "h-40" : "h-32 max-w-sm"
                       )}
                     />
                     {isVideoMedia && (
@@ -366,7 +366,6 @@ export function TweetCard({
         </div>
       </Card>
 
-      {/* Recessed coss CardFrame footer tray for topics */}
       <CardFrameFooter className="flex items-center justify-between gap-2 px-3.5 py-2.5">
         <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
           {tweet.topics.slice(0, 2).map((t) => (
@@ -395,7 +394,7 @@ export function TweetCard({
               render={
                 <button
                   type="button"
-                  onClick={onSelect}
+                  onClick={() => onSelect(tweet.id)}
                   title={tweet.topics.slice(2).map((t) => t.name).join(", ")}
                 />
               }
@@ -409,7 +408,7 @@ export function TweetCard({
           )}
         </div>
 
-        <Popover>
+        <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
           <PopoverTrigger
             render={
               <Button
@@ -418,9 +417,7 @@ export function TweetCard({
                 aria-label={`Assign topic to post by ${tweet.authorHandle}`}
                 className={cn(
                   "shrink-0 bg-background dark:bg-card",
-                  tweet.topics.length === 0
-                    ? "h-9 px-2.5 sm:h-6 sm:px-2"
-                    : "size-9 sm:size-6",
+                  tweet.topics.length === 0 ? "h-9 px-2.5 sm:h-6 sm:px-2" : "size-9 sm:size-6"
                 )}
               />
             }
@@ -428,67 +425,71 @@ export function TweetCard({
             <Plus className="size-3.5 sm:size-3" />
             {tweet.topics.length === 0 && <span>Topic</span>}
           </PopoverTrigger>
-          <PopoverPopup
-            align="end"
-            side="top"
-            sideOffset={6}
-            className="w-56 [&_[data-slot=popover-viewport]]:p-1.5"
-          >
-            {topics.length === 0 ? (
-              <p className="px-2 py-1.5 text-xs text-muted-foreground">
-                Create a topic in the sidebar first.
-              </p>
-            ) : (
-              <div className="max-h-64 space-y-0.5 overflow-y-auto">
-                {topics
-                  .filter((t) => t.parentId === null)
-                  .map((parent) => {
-                    const children = topics.filter((c) => c.parentId === parent.id);
-                    const hasParent = assignedSlugs.has(parent.slug);
-                    return (
-                      <div key={parent.id} className="space-y-0.5">
-                        <button
-                          type="button"
-                          onClick={() => onToggleTopic(tweet.id, parent.slug, hasParent)}
-                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-popover-foreground transition-colors hover:bg-accent"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span
-                              className="size-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: parent.color }}
-                            />
-                            <span className="truncate">{parent.name}</span>
-                          </span>
-                          {hasParent && <Check className="size-3.5 shrink-0 text-foreground" />}
-                        </button>
-                        {children.map((child) => {
-                          const hasChild = assignedSlugs.has(child.slug);
-                          return (
-                            <button
-                              key={child.id}
-                              type="button"
-                              onClick={() => onToggleTopic(tweet.id, child.slug, hasChild)}
-                              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 pr-2 pl-5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-popover-foreground"
-                            >
-                              <span className="flex min-w-0 items-center gap-2">
-                                <span
-                                  className="size-1.5 shrink-0 rounded-full"
-                                  style={{ backgroundColor: child.color }}
-                                />
-                                <span className="truncate">{child.name}</span>
-                              </span>
-                              {hasChild && <Check className="size-3.5 shrink-0 text-foreground" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    );
-                  })}
-              </div>
-            )}
-          </PopoverPopup>
+          {pickerOpen && (
+            <PopoverPopup
+              align="end"
+              side="top"
+              sideOffset={6}
+              className="w-56 [&_[data-slot=popover-viewport]]:p-1.5"
+            >
+              {topics.length === 0 ? (
+                <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                  Create a topic in the sidebar first.
+                </p>
+              ) : (
+                <div className="max-h-64 space-y-0.5 overflow-y-auto">
+                  {topics
+                    .filter((t) => t.parentId === null)
+                    .map((parent) => {
+                      const children = topics.filter((c) => c.parentId === parent.id);
+                      const hasParent = assignedSlugs.has(parent.slug);
+                      return (
+                        <div key={parent.id} className="space-y-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onToggleTopic(tweet.id, parent.slug, hasParent)}
+                            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs font-medium text-popover-foreground transition-colors hover:bg-accent"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="size-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: parent.color }}
+                              />
+                              <span className="truncate">{parent.name}</span>
+                            </span>
+                            {hasParent && <Check className="size-3.5 shrink-0 text-foreground" />}
+                          </button>
+                          {children.map((child) => {
+                            const hasChild = assignedSlugs.has(child.slug);
+                            return (
+                              <button
+                                key={child.id}
+                                type="button"
+                                onClick={() => onToggleTopic(tweet.id, child.slug, hasChild)}
+                                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 pr-2 pl-5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-popover-foreground"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span
+                                    className="size-1.5 shrink-0 rounded-full"
+                                    style={{ backgroundColor: child.color }}
+                                  />
+                                  <span className="truncate">{child.name}</span>
+                                </span>
+                                {hasChild && (
+                                  <Check className="size-3.5 shrink-0 text-foreground" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </PopoverPopup>
+          )}
         </Popover>
       </CardFrameFooter>
     </CardFrame>
   );
-}
+});

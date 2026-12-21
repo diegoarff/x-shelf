@@ -333,7 +333,7 @@ export function SyncDrawer({ open, onClose, onSynced }: SyncDrawerProps) {
               <div>
                 <FrameTitle>Connect your agents</FrameTitle>
                 <FrameDescription className="text-xs">
-                  Run <code className="font-mono text-foreground">xshelf list --untagged --json</code> or register MCP:
+                  Code Mode MCP (stdio or <code className="font-mono text-foreground">POST /mcp</code>) and <code className="font-mono text-foreground">xshelf exec</code>:
                 </FrameDescription>
               </div>
               <Button size="xs" variant="outline" className="gap-1.5 shrink-0" onClick={copyMcp}>

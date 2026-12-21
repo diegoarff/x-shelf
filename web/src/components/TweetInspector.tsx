@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Archive, Bookmark, Check, Copy, ExternalLink, Heart, Pin, Play, Plus } from "lucide-react";
-import type { Topic, TweetRecord } from "../../../src/types.ts";
+import type { Topic, TweetRecord } from "../../../src/core/types.ts";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

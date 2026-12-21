@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ShelfDB } from "./db.ts";
 import { getMediaDir, loadConfig, loadExtraEnv } from "./paths.ts";
-import type { TweetMediaItem, UpsertTweetInput } from "./types.ts";
+import type { SyncResult, TweetMediaItem, TwitterCliStatus, UpsertTweetInput } from "./types.ts";
 
 interface TwitterCliEnvelope<T = unknown> {
   ok: boolean;
@@ -10,7 +10,7 @@ interface TwitterCliEnvelope<T = unknown> {
   error?: { code?: string; message?: string };
 }
 
-interface TwitterCliTweet {
+export interface TwitterCliTweet {
   id: string;
   text: string;
   author?: {
@@ -36,31 +36,8 @@ interface TwitterCliTweet {
   articleTitle?: string;
 }
 
-export interface SyncResult {
-  ok: boolean;
-  source: string;
-  fetched: number;
-  added: number;
-  updated: number;
-  cachedMedia: number;
-  error?: string;
-  authHint?: string;
-}
-
-export interface TwitterCliStatus {
-  installed: boolean;
-  authenticated: boolean;
-  screenName: string | null;
-  hasEnvCredentials: boolean;
-  detail: string;
-}
-
 function buildTwitterEnv(): Record<string, string> {
-  const extra = loadExtraEnv();
-  const merged: Record<string, string> = {};
-  for (const [k, v] of Object.entries(extra)) {
-    merged[k] = v;
-  }
+  const merged: Record<string, string> = { ...loadExtraEnv() };
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined) merged[k] = v;
   }
@@ -78,9 +55,8 @@ async function runTwitterCli(args: string[]): Promise<{
   stdout: string;
   stderr: string;
 }> {
-  const env = buildTwitterEnv();
   const proc = Bun.spawn(["twitter", ...args], {
-    env,
+    env: buildTwitterEnv(),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -92,9 +68,13 @@ async function runTwitterCli(args: string[]): Promise<{
   return { exitCode, stdout, stderr };
 }
 
+export function upgradeAvatarUrl(url: string): string {
+  const clean = url.trim();
+  return clean ? clean.replace("_normal.", "_bigger.") : "";
+}
+
 export async function checkTwitterCliStatus(): Promise<TwitterCliStatus> {
-  const env = buildTwitterEnv();
-  const hasEnv = hasAuthEnv(env);
+  const hasEnv = hasAuthEnv(buildTwitterEnv());
   try {
     const res = await runTwitterCli(["status", "--json"]);
     const raw = res.stdout.trim();
@@ -104,8 +84,7 @@ export async function checkTwitterCliStatus(): Promise<TwitterCliStatus> {
         user?: { screenName?: string; screen_name?: string };
       }>;
       if (parsed.ok && parsed.data?.authenticated) {
-        const sn =
-          parsed.data.user?.screenName || parsed.data.user?.screen_name || null;
+        const sn = parsed.data.user?.screenName || parsed.data.user?.screen_name || null;
         return {
           installed: true,
           authenticated: true,
@@ -115,15 +94,15 @@ export async function checkTwitterCliStatus(): Promise<TwitterCliStatus> {
         };
       }
       const rawErr = parsed.error?.message || "";
-      const friendlyDetail = rawErr.toLowerCase().includes("no twitter cookies")
-        ? "No x.com session cookies detected in this environment. Add TWITTER_AUTH_TOKEN and TWITTER_CT0 below to sync via twitter-cli."
+      const friendly = rawErr.toLowerCase().includes("no twitter cookies")
+        ? "No x.com session cookies detected. Set TWITTER_AUTH_TOKEN and TWITTER_CT0 via `xshelf auth` or the Sync sheet."
         : rawErr || "Not authenticated. Set TWITTER_AUTH_TOKEN and TWITTER_CT0 in ~/.config/x-shelf/env.";
       return {
         installed: true,
         authenticated: false,
         screenName: null,
         hasEnvCredentials: hasEnv,
-        detail: friendlyDetail,
+        detail: friendly,
       };
     }
     return {
@@ -131,9 +110,7 @@ export async function checkTwitterCliStatus(): Promise<TwitterCliStatus> {
       authenticated: false,
       screenName: null,
       hasEnvCredentials: hasEnv,
-      detail:
-        res.stderr.trim() ||
-        "twitter-cli could not find session cookies in this environment.",
+      detail: res.stderr.trim() || "twitter-cli could not find session cookies.",
     };
   } catch (err) {
     return {
@@ -155,8 +132,7 @@ export function normalizeTwitterCliTweet(
   const media: TweetMediaItem[] = (raw.media ?? [])
     .filter((m) => Boolean(m.posterUrl || m.url))
     .map((m) => ({
-      type:
-        m.type === "video" || m.type === "animated_gif" ? m.type : "photo",
+      type: m.type === "video" || m.type === "animated_gif" ? m.type : "photo",
       url: m.posterUrl || m.url || "",
       posterUrl: m.posterUrl,
       altText: m.altText,
@@ -191,49 +167,6 @@ export function normalizeTwitterCliTweet(
   };
 }
 
-export function upgradeAvatarUrl(url: string): string {
-  const clean = url.trim();
-  if (!clean) return "";
-  return clean.replace("_normal.", "_bigger.");
-}
-
-async function runTwitterAction(
-  command: "like" | "unlike" | "bookmark" | "unbookmark",
-  tweetId: string
-): Promise<{ ok: boolean; error?: string }> {
-  const cleanId = tweetId.trim();
-  if (!/^\d+$/.test(cleanId)) {
-    return { ok: false, error: `Invalid tweet ID: ${tweetId}` };
-  }
-  const res = await runTwitterCli([command, cleanId, "--json"]);
-  const raw = res.stdout.trim();
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as TwitterCliEnvelope<unknown>;
-      if (parsed.ok) return { ok: true };
-      return {
-        ok: false,
-        error: parsed.error?.message || `twitter ${command} returned ${parsed.error?.code || "error"}`,
-      };
-    } catch {
-      // Fall through to exitCode check
-    }
-  }
-  if (res.exitCode === 0) return { ok: true };
-  return {
-    ok: false,
-    error: res.stderr.trim() || raw.slice(0, 200) || `twitter ${command} failed (exit ${res.exitCode})`,
-  };
-}
-
-export async function unlikeTweetOnX(tweetId: string): Promise<{ ok: boolean; error?: string }> {
-  return runTwitterAction("unlike", tweetId);
-}
-
-export async function unbookmarkTweetOnX(tweetId: string): Promise<{ ok: boolean; error?: string }> {
-  return runTwitterAction("unbookmark", tweetId);
-}
-
 function formatShortDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
@@ -244,7 +177,6 @@ export function normalizeGenericJsonItem(
   item: Record<string, unknown>,
   fallbackSource: "like" | "bookmark"
 ): UpsertTweetInput | null {
-  // Handle twitter-cli format if nested author object is present
   if (item.author && typeof item.author === "object") {
     return normalizeTwitterCliTweet(item as unknown as TwitterCliTweet, fallbackSource);
   }
@@ -257,8 +189,7 @@ export function normalizeGenericJsonItem(
     .replace(/^@+/, "");
   const url = String(item.url || `https://x.com/${handle}/status/${id}`);
   const rawSource = String(item.source || fallbackSource).toLowerCase();
-  const source: "like" | "bookmark" =
-    rawSource.includes("bookmark") ? "bookmark" : "like";
+  const source: "like" | "bookmark" = rawSource.includes("bookmark") ? "bookmark" : "like";
 
   const rawText = cleanScrapedText(String(item.text || ""));
   const quoteSplit = splitInlineQuote(rawText);
@@ -283,7 +214,7 @@ export function normalizeGenericJsonItem(
     url,
     authorHandle: handle,
     authorName: String(item.authorName || item.author || ""),
-    authorAvatar: String(item.authorAvatar || ""),
+    authorAvatar: upgradeAvatarUrl(String(item.authorAvatar || "")),
     text: quoteSplit.text,
     quotedText: String(item.quotedText || quoteSplit.quotedText || ""),
     source,
@@ -293,18 +224,11 @@ export function normalizeGenericJsonItem(
   };
 }
 
-/**
- * Clean trailing engagement counters or markdown link debris from scraped exports.
- */
 function cleanScrapedText(raw: string): string {
   let s = raw.trim();
-  // Remove trailing bare status photo path stubs like [](/user/status/123/photo/1)
   s = s.replace(/\[\]\(\/[^)]+\)/g, " ");
-  // Remove trailing glued next-tweet handle snippet if present from markdown scrape
   s = s.replace(/\s*\d+(?:\.\d+)?[KM]?\s*\[\]\(\/[A-Za-z0-9_]+\).*$/, "");
-  // Remove trailing bare numeric engagement counters glued at the end (e.g. "Show more1163324.4K" or "48218")
   s = s.replace(/(?:\bShow more)?\s*\d+(?:\.\d+)?[KM]?\s*$/, (match) => {
-    // Keep normal years or short numbers preceded by space/word if they look semantic
     if (/^\s*(19|20)\d{2}$/.test(match)) return match;
     if (/^\s*\d{1,3}$/.test(match)) return match;
     return "";
@@ -317,13 +241,49 @@ function splitInlineQuote(text: string): { text: string; quotedText: string } {
   if (idx > 10) {
     const after = text.slice(idx + 5);
     if (/@[A-Za-z0-9_]+·/.test(after.slice(0, 80))) {
-      return {
-        text: text.slice(0, idx).trim(),
-        quotedText: after.trim(),
-      };
+      return { text: text.slice(0, idx).trim(), quotedText: after.trim() };
     }
   }
   return { text, quotedText: "" };
+}
+
+async function runTwitterAction(
+  command: "like" | "unlike" | "bookmark" | "unbookmark",
+  tweetId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanId = tweetId.trim();
+  if (!/^\d+$/.test(cleanId)) {
+    return { ok: false, error: `Invalid tweet ID: ${tweetId}` };
+  }
+  const res = await runTwitterCli([command, cleanId, "--json"]);
+  const raw = res.stdout.trim();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as TwitterCliEnvelope<unknown>;
+      if (parsed.ok) return { ok: true };
+      return {
+        ok: false,
+        error:
+          parsed.error?.message || `twitter ${command} returned ${parsed.error?.code || "error"}`,
+      };
+    } catch {
+      // Fall through to exitCode check.
+    }
+  }
+  if (res.exitCode === 0) return { ok: true };
+  return {
+    ok: false,
+    error:
+      res.stderr.trim() || raw.slice(0, 200) || `twitter ${command} failed (exit ${res.exitCode})`,
+  };
+}
+
+export function unlikeTweetOnX(tweetId: string) {
+  return runTwitterAction("unlike", tweetId);
+}
+
+export function unbookmarkTweetOnX(tweetId: string) {
+  return runTwitterAction("unbookmark", tweetId);
 }
 
 export async function syncFromTwitterCli(
@@ -349,16 +309,6 @@ export async function syncFromTwitterCli(
   }
 
   if (!screenName && (source === "likes" || source === "all")) {
-    const msg =
-      "X handle is required to sync likes. Pass --user <handle>, set XSHELF_SCREEN_NAME, or save your handle in the Sync drawer.";
-    db.recordSyncRun({
-      source,
-      status: "error",
-      fetchedCount: 0,
-      addedCount: 0,
-      message: msg,
-      startedAt,
-    });
     return {
       ok: false,
       source,
@@ -366,7 +316,8 @@ export async function syncFromTwitterCli(
       added: 0,
       updated: 0,
       cachedMedia: 0,
-      error: msg,
+      error:
+        "X handle is required to sync likes. Pass --user <handle>, set XSHELF_SCREEN_NAME, or run `xshelf auth --user <handle>`.",
     };
   }
 
@@ -387,9 +338,7 @@ export async function syncFromTwitterCli(
     const res = await runTwitterCli(task.args);
     const raw = res.stdout.trim();
     if (!raw) {
-      errors.push(
-        res.stderr.trim() || `twitter ${task.args[0]} exited with code ${res.exitCode}`
-      );
+      errors.push(res.stderr.trim() || `twitter ${task.args[0]} exited with code ${res.exitCode}`);
       continue;
     }
 
@@ -403,7 +352,8 @@ export async function syncFromTwitterCli(
 
     if (!parsed.ok || !Array.isArray(parsed.data)) {
       errors.push(
-        parsed.error?.message || `twitter ${task.args[0]} returned ${parsed.error?.code || "error"}`
+        parsed.error?.message ||
+          `twitter ${task.args[0]} returned ${parsed.error?.code || "error"}`
       );
       continue;
     }
@@ -434,7 +384,7 @@ export async function syncFromTwitterCli(
       cachedMedia: 0,
       error: msg,
       authHint:
-        "If Zen Browser runs on Windows while x-shelf runs in WSL2, export TWITTER_AUTH_TOKEN and TWITTER_CT0 (from x.com cookies) into ~/.config/x-shelf/env or run `xshelf auth --auth-token ... --ct0 ...`.",
+        "Export TWITTER_AUTH_TOKEN and TWITTER_CT0 from x.com cookies via `xshelf auth --auth-token ... --ct0 ...`.",
     };
   }
 
@@ -512,53 +462,76 @@ export async function importFromJsonFile(
 export async function cachePendingMedia(db: ShelfDB, limit = 50): Promise<number> {
   const mediaDir = getMediaDir();
   const { tweets } = db.listTweets({ limit: 500 });
-  let downloaded = 0;
+
+  interface PendingJob {
+    tweetId: string;
+    mediaIndex: number;
+    item: TweetMediaItem;
+    fileName: string;
+    destPath: string;
+  }
+
+  const jobs: PendingJob[] = [];
+  const tweetMediaMap = new Map<string, TweetMediaItem[]>();
 
   for (const tweet of tweets) {
-    if (downloaded >= limit) break;
     if (tweet.media.length === 0) continue;
-
-    let changed = false;
-    const nextMedia: TweetMediaItem[] = [];
-
+    tweetMediaMap.set(
+      tweet.id,
+      tweet.media.map((m) => ({ ...m }))
+    );
     for (let i = 0; i < tweet.media.length; i++) {
+      if (jobs.length >= limit) break;
       const m = tweet.media[i]!;
-      const existingPath = m.localFile ? join(mediaDir, m.localFile) : "";
-      if (m.localFile && existsSync(existingPath)) {
-        nextMedia.push(m);
-        continue;
-      }
-      if (downloaded >= limit || !m.url) {
-        nextMedia.push(m);
-        continue;
-      }
-
+      if (m.localFile && existsSync(join(mediaDir, m.localFile))) continue;
+      if (!m.url) continue;
       const fileName = `${tweet.id}_${i}.jpg`;
-      const destPath = join(mediaDir, fileName);
+      jobs.push({
+        tweetId: tweet.id,
+        mediaIndex: i,
+        item: m,
+        fileName,
+        destPath: join(mediaDir, fileName),
+      });
+    }
+    if (jobs.length >= limit) break;
+  }
+
+  // Bounded concurrency (6 parallel downloads) instead of serial fetch loop.
+  let downloaded = 0;
+  const changedTweets = new Set<string>();
+  const concurrency = 6;
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < jobs.length) {
+      const job = jobs[cursor++]!;
       try {
-        const res = await fetch(m.url, {
+        const res = await fetch(job.item.url, {
           headers: { "User-Agent": "Mozilla/5.0" },
           signal: AbortSignal.timeout(8000),
         });
-        if (res.ok) {
-          const buf = new Uint8Array(await res.arrayBuffer());
-          if (buf.byteLength > 500) {
-            writeFileSync(destPath, buf);
-            nextMedia.push({ ...m, localFile: fileName });
-            changed = true;
-            downloaded++;
-            continue;
-          }
+        if (!res.ok) continue;
+        const buf = new Uint8Array(await res.arrayBuffer());
+        if (buf.byteLength <= 500) continue;
+        writeFileSync(job.destPath, buf);
+        const list = tweetMediaMap.get(job.tweetId);
+        if (list?.[job.mediaIndex]) {
+          list[job.mediaIndex] = { ...job.item, localFile: job.fileName };
+          changedTweets.add(job.tweetId);
+          downloaded++;
         }
       } catch {
         // Leave remote URL intact on transient network failure.
       }
-      nextMedia.push(m);
     }
+  }
 
-    if (changed) {
-      db.updateTweetMedia(tweet.id, nextMedia);
-    }
+  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));
+
+  for (const tweetId of changedTweets) {
+    const media = tweetMediaMap.get(tweetId);
+    if (media) db.updateTweetMedia(tweetId, media);
   }
 
   return downloaded;

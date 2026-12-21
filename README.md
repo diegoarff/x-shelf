@@ -6,12 +6,13 @@ Local-first organizer for X likes and bookmarks. It stores posts, notes, topics,
 
 ## Capabilities
 
-- **SQLite + FTS5 index.** Stores posts, quoted posts, topics, notes, and sync history in `~/.local/share/x-shelf/xshelf.db` with full-text search across text, handles, quoted content, and notes.
+- **SQLite + FTS5 triggers.** Stores posts, quoted posts, topics, notes, and sync history in `~/.local/share/x-shelf/xshelf.db` using versioned `PRAGMA user_version` migrations and external-content FTS5 triggers for zero-drift full-text search.
+- **Real-time local-first UI.** Server-Sent Events (`/api/events`) backed by SQLite `PRAGMA data_version` push live updates whenever the CLI, MCP server, or a scheduled sync mutates the database.
 - **Likes and bookmarks merged.** Posts that are both liked and bookmarked stay as one record with both sources tracked.
-- **Local media and avatar cache.** Downloads media thumbnails and author profile pictures to `~/.local/share/x-shelf/media/` for offline viewing and agent visual inspection.
+- **Local media and avatar cache.** Downloads media thumbnails and `_bigger` author profile pictures to `~/.local/share/x-shelf/media/` for offline viewing and agent visual inspection.
 - **Nested topics and triage.** Supports parent topics and subtopics with rolled-up counts, drag-and-drop tagging, bulk actions, pinning, archiving, and per-post notes.
 - **Two-way removal.** Unliking or unbookmarking a post in the UI, CLI, or MCP calls X through `twitter-cli` and updates the local record.
-- **Full agent control.** Every read and write operation is available as `--json` CLI commands and MCP tools, including absolute paths to cached images on `get_tweet`.
+- **Code Mode MCP and agent CLI.** Exposes a 3-tool Code Mode MCP surface (`shelf_info`, `shelf_execute`, `shelf_describe`) over both stdio (`xshelf mcp`) and Streamable HTTP (`POST /mcp`), plus `--compact`, `--fields`, `--dry-run`, `xshelf exec`, `xshelf describe`, and `xshelf doctor`.
 
 ## Screenshots
 
@@ -72,33 +73,37 @@ xshelf import likes.json --source like --cache-media
 All commands accept `--json` and automatically output JSON when stdout is not a TTY.
 
 ```bash
-# Server and sync
+# Server, diagnostics, and Code Mode execution
 xshelf serve [--port 24310]
-xshelf mcp
+xshelf mcp [--full]
+xshelf doctor [--json]
+xshelf describe [overview|sdk|<tool>] [--json]
+xshelf exec 'return shelf.stats().stats' [--dry-run]
 xshelf status [--json]
 xshelf sync [--source all|likes|bookmarks] [--max 100] [--user handle] [--no-cache-media]
 xshelf cache-media [--limit 50]
 
 # Query and organize
-xshelf list [--view all|untagged|likes|bookmarks|pinned|archived] [--topic slug] [--q query]
-xshelf get <tweet-id> --json
-xshelf tag <tweet-id...> --topic <slug>
-xshelf untag <tweet-id...> --topic <slug>
+xshelf list [--view all|untagged|likes|bookmarks|pinned|archived] [--topic slug] [--direct]
+            [--q query] [-c|--compact] [--fields id,authorHandle,text] [--limit 50]
+xshelf get <tweet-id> [--fields ...] --json
+xshelf tag <tweet-id...> --topic <slug> [--dry-run]
+xshelf untag <tweet-id...> --topic <slug> [--dry-run]
 xshelf note <tweet-id> "Reference for onboarding layout"
 xshelf pin <tweet-id> | unpin <tweet-id> | archive <tweet-id> | unarchive <tweet-id>
-xshelf unlike <tweet-id...>
-xshelf unbookmark <tweet-id...>
+xshelf unlike <tweet-id...> [--dry-run]
+xshelf unbookmark <tweet-id...> [--dry-run]
 
 # Topics and nested subtopics
 xshelf topics list
 xshelf topics create "Design" --color "#E11D48"
 xshelf topics create "Material 3 Expressive" --parent design
 xshelf topics update <slug> [--name ...] [--parent <slug|none>] [--color #hex]
-xshelf topics merge <from-slug> <into-slug>
-xshelf topics delete <slug>
+xshelf topics merge <from-slug> <into-slug> [--dry-run]
+xshelf topics delete <slug> [--dry-run]
 
 # Atomic batch categorization from JSON (file or stdin)
-xshelf assign-batch - <<'EOF'
+xshelf assign-batch - [--dry-run] <<'EOF'
 [
   {"tweetId": "1890000000000000000", "topics": ["Design", "Material 3 Expressive"], "note": "Home view"}
 ]
@@ -107,7 +112,7 @@ EOF
 
 ## MCP server
 
-Register `x-shelf` in any MCP client:
+Register `x-shelf` over stdio in any MCP client, or connect directly to Streamable HTTP at `http://127.0.0.1:24310/mcp` while `xshelf serve` is running (set `XSHELF_MCP_TOKEN` to require bearer auth on `/mcp`):
 
 ```json
 {
@@ -120,12 +125,13 @@ Register `x-shelf` in any MCP client:
 }
 ```
 
-Exposed tools:
+**Code Mode (default):** Keeps tool schema overhead near ~1,000 tokens by advertising 3 focused tools with MCP 2025-11-25 `annotations`, `outputSchema`, `structuredContent`, and resources (`xshelf://stats`, `xshelf://topics`, `xshelf://sdk.d.ts`, `xshelf://tweet/{id}`):
 
-- **Read:** `get_stats`, `list_tweets`, `get_tweet`, `list_topics`
-- **Topics:** `create_topic`, `update_topic`, `delete_topic`, `merge_topics`
-- **Organize:** `assign_topics`, `untag_tweets`, `update_tweet`
-- **Sync and X actions:** `sync_tweets`, `cache_media`, `unlike_tweets`, `unbookmark_tweets`
+- `shelf_info`: stats, full topic/subtopic tree, and `twitter-cli` auth status in one call.
+- `shelf_execute`: runs an async JavaScript body in an isolated `node:vm` sandbox with the typed `shelf` SDK injected (supports `dryRun: true` via SQLite `SAVEPOINT` rollback and enforces output size budgets).
+- `shelf_describe`: progressive disclosure for the TypeScript SDK (`topic: "sdk"`) or any operation schema.
+
+Direct single-purpose tools (`get_stats`, `list_tweets`, `get_tweet`, `list_topics`, `create_topic`, `update_topic`, `delete_topic`, `merge_topics`, `assign_topics`, `untag_tweets`, `update_tweet`, `sync_tweets`, `cache_media`, `unlike_tweets`, `unbookmark_tweets`) remain callable by name on the same connection. Pass `xshelf mcp --full` (or `POST /mcp?mode=full`) to advertise the entire catalog explicitly.
 
 ## Storage and environment variables
 
@@ -144,8 +150,7 @@ Exposed tools:
 ```bash
 bun run dev:server   # API server with watch reload
 bun run dev:web      # Vite dev server (proxies /api to 127.0.0.1:24310)
-bun run typecheck    # TypeScript check
-bun test             # Database, normalization, and HTTP API tests
+bun run check        # TypeScript check + oxlint + bun test
 ```
 
 ## Credits

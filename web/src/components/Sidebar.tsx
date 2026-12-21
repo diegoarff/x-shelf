@@ -12,47 +12,16 @@ import {
   RefreshCw,
   Sun,
   Terminal,
-  Trash2,
 } from "lucide-react";
-import type { ShelfStats, Topic } from "../../../src/types.ts";
+import type { ShelfStats, Topic } from "../../../src/core/types.ts";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import {
-  Dialog,
-  DialogClose,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Sheet, SheetPopup } from "@/components/ui/sheet";
 
 export type NavFilter =
   | { kind: "view"; view: "all" | "untagged" | "likes" | "bookmarks" | "pinned" | "archived" }
   | { kind: "topic"; slug: string };
-
-const PRESET_COLORS = [
-  "#2563eb",
-  "#7c3aed",
-  "#059669",
-  "#d97706",
-  "#e11d48",
-  "#0891b2",
-  "#ea580c",
-  "#4f46e5",
-];
 
 interface SidebarProps {
   stats: ShelfStats | null;
@@ -64,24 +33,8 @@ interface SidebarProps {
   onSelect: (filter: NavFilter) => void;
   onToggleTheme: () => void;
   onOpenSync: () => void;
-  onCreateTopic: (input: {
-    name: string;
-    color: string;
-    description: string;
-    parent: string | null;
-  }) => Promise<void>;
-  onUpdateTopic: (
-    slug: string,
-    input: { name: string; color: string; description: string; parent: string | null },
-  ) => Promise<void>;
-  onDeleteTopic: (slug: string) => Promise<void>;
+  onOpenCreateTopic: (parentSlug?: string | null) => void;
   onDropTweetOnTopic: (tweetId: string, topicSlug: string) => Promise<void>;
-  editingTopic: Topic | null;
-  onCloseEditTopic: () => void;
-  createOpen: boolean;
-  createDefaultParent: string | null;
-  onOpenCreate: (parentSlug?: string | null) => void;
-  onCloseCreate: () => void;
 }
 
 export function Sidebar({
@@ -94,26 +47,11 @@ export function Sidebar({
   onSelect,
   onToggleTheme,
   onOpenSync,
-  onCreateTopic,
-  onUpdateTopic,
-  onDeleteTopic,
+  onOpenCreateTopic,
   onDropTweetOnTopic,
-  editingTopic,
-  onCloseEditTopic,
-  createOpen,
-  createDefaultParent,
-  onOpenCreate,
-  onCloseCreate,
 }: SidebarProps) {
-  const [topicName, setTopicName] = useState("");
-  const [topicDesc, setTopicDesc] = useState("");
-  const [topicColor, setTopicColor] = useState(PRESET_COLORS[0]!);
-  const [topicParent, setTopicParent] = useState<string>("none");
-  const [saving, setSaving] = useState(false);
   const [dragOverSlug, setDragOverSlug] = useState<string | null>(null);
   const [collapsedParents, setCollapsedParents] = useState<Set<string>>(new Set());
-
-  const modalOpen = createOpen || editingTopic !== null;
 
   const { topLevelTopics, childrenByParentId } = useMemo(() => {
     const byParent = new Map<number, Topic[]>();
@@ -131,50 +69,6 @@ export function Sidebar({
     return { topLevelTopics: roots, childrenByParentId: byParent };
   }, [topics]);
 
-  // Valid parent candidates for the modal (top-level topics, excluding self)
-  const parentOptions = useMemo(() => {
-    return topLevelTopics.filter((t) => !editingTopic || t.id !== editingTopic.id);
-  }, [topLevelTopics, editingTopic]);
-
-  const parentLabel =
-    topicParent === "none"
-      ? "None (top-level)"
-      : (topics.find((t) => t.slug === topicParent)?.name ?? "None (top-level)");
-
-  // Reset form when createOpen transitions to true
-  const [wasCreateOpen, setWasCreateOpen] = useState(false);
-  if (createOpen && !wasCreateOpen) {
-    setWasCreateOpen(true);
-    setTopicName("");
-    setTopicDesc("");
-    const parentObj = createDefaultParent
-      ? topics.find((t) => t.slug === createDefaultParent)
-      : null;
-    setTopicParent(parentObj ? parentObj.slug : "none");
-    setTopicColor(
-      parentObj?.color || PRESET_COLORS[topics.length % PRESET_COLORS.length]!,
-    );
-  } else if (!createOpen && wasCreateOpen) {
-    setWasCreateOpen(false);
-  }
-
-  // Sync edit form values when editingTopic changes
-  const [lastEditId, setLastEditId] = useState<number | null>(null);
-  if (editingTopic && editingTopic.id !== lastEditId) {
-    setLastEditId(editingTopic.id);
-    setTopicName(editingTopic.name);
-    setTopicDesc(editingTopic.description);
-    setTopicColor(editingTopic.color);
-    setTopicParent(editingTopic.parentSlug ?? "none");
-  } else if (!editingTopic && lastEditId !== null) {
-    setLastEditId(null);
-  }
-
-  function closeModal() {
-    onCloseCreate();
-    onCloseEditTopic();
-  }
-
   function toggleCollapse(slug: string) {
     setCollapsedParents((prev) => {
       const next = new Set(prev);
@@ -182,44 +76,6 @@ export function Sidebar({
       else next.add(slug);
       return next;
     });
-  }
-
-  async function handleSubmitTopic(e: React.FormEvent) {
-    e.preventDefault();
-    if (!topicName.trim()) return;
-    setSaving(true);
-    const parent = topicParent === "none" ? null : topicParent;
-    try {
-      if (editingTopic) {
-        await onUpdateTopic(editingTopic.slug, {
-          name: topicName.trim(),
-          color: topicColor,
-          description: topicDesc.trim(),
-          parent,
-        });
-      } else {
-        await onCreateTopic({
-          name: topicName.trim(),
-          color: topicColor,
-          description: topicDesc.trim(),
-          parent,
-        });
-      }
-      closeModal();
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleDeleteCurrentTopic() {
-    if (!editingTopic) return;
-    setSaving(true);
-    try {
-      await onDeleteTopic(editingTopic.slug);
-      closeModal();
-    } finally {
-      setSaving(false);
-    }
   }
 
   const views: Array<{
@@ -248,21 +104,14 @@ export function Sidebar({
     e.preventDefault();
     setDragOverSlug(null);
     const tweetId = e.dataTransfer.getData("text/x-xshelf-tweet");
-    if (tweetId) {
-      await onDropTweetOnTopic(tweetId, slug);
-    }
+    if (tweetId) await onDropTweetOnTopic(tweetId, slug);
   }
 
   const sidebarBody = (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      {/* Brand Header */}
       <div className="flex h-14 shrink-0 items-center justify-between px-4">
         <div className="flex items-center gap-2.5">
-          <img
-            src="/favicon.svg"
-            alt=""
-            className="size-7 shrink-0 rounded-lg shadow-xs/5"
-          />
+          <img src="/favicon.svg" alt="" className="size-7 shrink-0 rounded-lg shadow-xs/5" />
           <span className="font-heading text-sm font-semibold tracking-tight text-foreground">
             x-shelf
           </span>
@@ -281,7 +130,6 @@ export function Sidebar({
         </Button>
       </div>
 
-      {/* Navigation */}
       <nav aria-label="Library navigation" className="flex-1 overflow-y-auto px-3 pb-4">
         <div className="space-y-0.5">
           {views.map((v) => {
@@ -299,14 +147,14 @@ export function Sidebar({
                   "flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-[13px] transition-colors",
                   isActive
                     ? "border border-border bg-background font-medium text-foreground shadow-xs/5 dark:bg-card"
-                    : "border border-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                    : "border border-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                 )}
               >
                 <span className="flex items-center gap-2.5 truncate">
                   <Icon
                     className={cn(
                       "size-4 shrink-0",
-                      isActive ? "text-foreground" : "text-muted-foreground",
+                      isActive ? "text-foreground" : "text-muted-foreground"
                     )}
                   />
                   <span className="truncate">{v.label}</span>
@@ -316,7 +164,7 @@ export function Sidebar({
                     "text-xs tabular-nums",
                     v.id === "untagged" && v.count > 0 && !isActive
                       ? "font-medium text-foreground"
-                      : "text-muted-foreground",
+                      : "text-muted-foreground"
                   )}
                 >
                   {v.count}
@@ -336,7 +184,7 @@ export function Sidebar({
             size="icon-xs"
             variant="ghost"
             aria-label="New topic"
-            onClick={() => onOpenCreate(null)}
+            onClick={() => onOpenCreateTopic(null)}
             className="text-sidebar-foreground hover:text-foreground"
           >
             <Plus className="size-3.5" />
@@ -350,7 +198,8 @@ export function Sidebar({
             const isActive = active.kind === "topic" && active.slug === topic.slug;
             const hasActiveChild =
               active.kind === "topic" && children.some((c) => c.slug === active.slug);
-            const isExpanded = hasChildren && (!collapsedParents.has(topic.slug) || hasActiveChild);
+            const isExpanded =
+              hasChildren && (!collapsedParents.has(topic.slug) || hasActiveChild);
             const isDragOver = dragOverSlug === topic.slug;
 
             return (
@@ -362,7 +211,7 @@ export function Sidebar({
                       ? "border border-ring bg-sidebar-accent text-foreground ring-2 ring-ring/20"
                       : isActive
                         ? "border border-border bg-background font-medium text-foreground shadow-xs/5 dark:bg-card"
-                        : "border border-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                        : "border border-transparent text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                   )}
                   onDragOver={(e) => handleDragOver(e, topic.slug)}
                   onDragLeave={() => setDragOverSlug(null)}
@@ -381,7 +230,7 @@ export function Sidebar({
                       <ChevronRight
                         className={cn(
                           "size-3.5 transition-transform duration-150",
-                          isExpanded && "rotate-90",
+                          isExpanded && "rotate-90"
                         )}
                       />
                     </button>
@@ -432,7 +281,7 @@ export function Sidebar({
                               ? "border border-ring bg-sidebar-accent text-foreground ring-2 ring-ring/20"
                               : childActive
                                 ? "border border-border bg-background font-medium text-foreground shadow-xs/5 dark:bg-card"
-                                : "border border-transparent text-sidebar-foreground/90 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                                : "border border-transparent text-sidebar-foreground/90 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                           )}
                         >
                           <span className="flex min-w-0 items-center gap-2">
@@ -461,7 +310,6 @@ export function Sidebar({
         </div>
       </nav>
 
-      {/* Footer */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-t border-sidebar-border px-3 py-2.5">
         <Button
           size="sm"
@@ -490,133 +338,12 @@ export function Sidebar({
 
   return (
     <>
-      {/* Desktop rail */}
       <aside className="hidden w-64 shrink-0 lg:flex lg:flex-col">{sidebarBody}</aside>
-
-      {/* Mobile drawer */}
       <Sheet open={mobileOpen} onOpenChange={(open) => !open && onCloseMobile()}>
         <SheetPopup side="left" showCloseButton={false} className="max-w-68 p-0 lg:hidden">
           {sidebarBody}
         </SheetPopup>
       </Sheet>
-
-      {/* Create / Edit Topic Dialog */}
-      <Dialog open={modalOpen} onOpenChange={(open) => !open && closeModal()}>
-        <DialogPopup className="max-w-md">
-          <form onSubmit={handleSubmitTopic} className="contents">
-            <DialogHeader>
-              <DialogTitle>
-                {editingTopic
-                  ? "Edit topic"
-                  : topicParent !== "none"
-                    ? "New subtopic"
-                    : "New topic"}
-              </DialogTitle>
-              <DialogDescription>
-                {editingTopic
-                  ? "Update the topic label, parent group, description, or color."
-                  : "Group related posts or nest a subtopic under an existing category."}
-              </DialogDescription>
-            </DialogHeader>
-
-            <DialogPanel className="space-y-4">
-              <div className="space-y-1.5">
-                <Label htmlFor="topic-name">Name</Label>
-                <Input
-                  id="topic-name"
-                  required
-                  value={topicName}
-                  onChange={(e) => setTopicName(e.target.value)}
-                  placeholder={
-                    topicParent !== "none"
-                      ? "e.g. Material 3 Expressive, Dithering"
-                      : "e.g. Design, AI & Agents"
-                  }
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label>Parent group</Label>
-                <Select
-                  value={topicParent}
-                  onValueChange={(v) => {
-                    if (!v) return;
-                    setTopicParent(v);
-                    const p = topics.find((t) => t.slug === v);
-                    if (p && !editingTopic) setTopicColor(p.color);
-                  }}
-                >
-                  <SelectTrigger>
-                    <SelectValue>{parentLabel}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="none">None (top-level)</SelectItem>
-                    {parentOptions.map((opt) => (
-                      <SelectItem key={opt.id} value={opt.slug}>
-                        {opt.name}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="topic-description">Description</Label>
-                <Input
-                  id="topic-description"
-                  value={topicDesc}
-                  onChange={(e) => setTopicDesc(e.target.value)}
-                  placeholder="Short scope hint for you and your agents"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label>Color</Label>
-                <div className="flex flex-wrap gap-2">
-                  {PRESET_COLORS.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() => setTopicColor(hex)}
-                      aria-label={`Select color ${hex}`}
-                      className={cn(
-                        "size-6 rounded-full transition-transform",
-                        topicColor.toLowerCase() === hex.toLowerCase()
-                          ? "scale-110 ring-2 ring-ring ring-offset-2 ring-offset-background"
-                          : "opacity-80 hover:opacity-100",
-                      )}
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
-                </div>
-              </div>
-            </DialogPanel>
-
-            <DialogFooter className="sm:justify-between">
-              {editingTopic ? (
-                <Button
-                  type="button"
-                  variant="destructive-outline"
-                  size="sm"
-                  disabled={saving}
-                  onClick={handleDeleteCurrentTopic}
-                >
-                  <Trash2 className="size-3.5" />
-                  Delete topic
-                </Button>
-              ) : (
-                <div />
-              )}
-              <div className="flex items-center gap-2">
-                <DialogClose render={<Button variant="outline" size="sm" />}>Cancel</DialogClose>
-                <Button type="submit" size="sm" loading={saving}>
-                  {editingTopic ? "Save changes" : "Create"}
-                </Button>
-              </div>
-            </DialogFooter>
-          </form>
-        </DialogPopup>
-      </Dialog>
     </>
   );
 }
