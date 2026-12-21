@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="0" x2="16" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#27272a" />
+      <stop offset="100%" stop-color="#0f0f12" />
+    </linearGradient>
+    <linearGradient id="rim" x1="16" y1="0" x2="16" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08" />
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle app container -->
+  <rect x="0.75" y="0.75" width="30.5" height="30.5" rx="7.5" fill="url(#bg)" stroke="url(#rim)" stroke-width="1.5" />
+
+  <!-- Bold geometric X mark -->
+  <path
+    d="M10.25 7.5H13.5L16.15 11.45L19.45 7.5H21.75L17.2 12.85L22.1 19.75H18.85L15.85 15.35L12.1 19.75H9.8L14.75 13.95L10.25 7.5Z"
+    fill="#fafafa"
+  />
+
+  <!-- Color-coded topic shelf bars -->
+  <rect x="6" y="23.25" width="5.8" height="3.2" rx="1.6" fill="#3b82f6" />
+  <rect x="13.1" y="23.25" width="5.8" height="3.2" rx="1.6" fill="#a855f7" />
+  <rect x="20.2" y="23.25" width="5.8" height="3.2" rx="1.6" fill="#10b981" />
+</svg>
