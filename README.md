@@ -2,6 +2,8 @@
 
 Local-first organizer for X likes and bookmarks. It stores posts, notes, topics, and cached media in SQLite and exposes the same library through a web UI, a CLI (`xshelf`), and a stdio MCP server (`xshelf mcp`) for AI agents.
 
+![x-shelf workspace in light mode](./docs/screenshots/desktop-light.png)
+
 ## Capabilities
 
 - **SQLite + FTS5 index.** Stores posts, quoted posts, topics, notes, and sync history in `~/.local/share/x-shelf/xshelf.db` with full-text search across text, handles, quoted content, and notes.
@@ -10,6 +12,16 @@ Local-first organizer for X likes and bookmarks. It stores posts, notes, topics,
 - **Nested topics and triage.** Supports parent topics and subtopics with rolled-up counts, drag-and-drop tagging, bulk actions, pinning, archiving, and per-post notes.
 - **Two-way removal.** Unliking or unbookmarking a post in the UI, CLI, or MCP calls X through `twitter-cli` and updates the local record.
 - **Full agent control.** Every read and write operation is available as `--json` CLI commands and MCP tools, including absolute paths to cached images on `get_tweet`.
+
+## Screenshots
+
+Nested topics and subtopic filters (dark mode):
+
+![Nested topics and subtopic bar in dark mode](./docs/screenshots/desktop-dark-topic.png)
+
+Post inspector with topic picker, notes, and two-way unlike/unbookmark controls:
+
+![Post inspector sheet in dark mode](./docs/screenshots/desktop-dark-inspector.png)
 
 ## Requirements
 
